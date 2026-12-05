@@ -20,12 +20,15 @@ Opus 5.5 は1レース約0.1ドル、Fable 5.2 は約0.2ドル）:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures as cf
 import copy
 import datetime
+import gzip
 import json
 import os
 import random
 import sys
+import threading
 
 import numpy as np
 
@@ -37,8 +40,8 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 OUT_DIR = os.path.join(ROOT, ".cache")
 
 
-def out_path(model_id: str) -> str:
-    return os.path.join(OUT_DIR, f"ai_backtest-{model_id}.jsonl")
+def out_path(model_id: str, out_dir: str = OUT_DIR) -> str:
+    return os.path.join(out_dir, f"ai_backtest-{model_id}.jsonl")
 
 
 def load_rows(path):
@@ -146,8 +149,8 @@ def report_one(rows, name):
     print(f"AI とデータ予想の買い目が全く同じだったレース: {same}/{len(rows)}")
 
 
-def report():
-    found = {m: load_rows(out_path(m)) for m in ai.CLAUDE_MODELS}
+def report(out_dir=OUT_DIR):
+    found = {m: load_rows(out_path(m, out_dir)) for m in ai.CLAUDE_MODELS}
     found = {m: rows for m, rows in found.items() if rows}
     if not found:
         print("まだ結果がありません。")
@@ -165,6 +168,21 @@ def report():
             summarize([r for r in rows if r["id"] in ids], "ai", f"AI（{ai.model_label(m)}）")
 
 
+def select_races(args):
+    """予想させるレースを決まった順で選ぶ。--pack があれば、そこに保存したレースをそのまま使う。"""
+    if args.pack:
+        with gzip.open(args.pack, "rt", encoding="utf-8") as f:
+            races = json.load(f)
+        for r in races:
+            pv = r["race"].get("preview")
+            if pv and pv.get("boats"):      # JSON にすると艇番のキーが文字になるので数に戻す
+                pv["boats"] = {int(k): v for k, v in pv["boats"].items()}
+        return races[:args.races]
+    races = load_races(args.history, args.odds, args.start, args.end)
+    random.Random(20261205).shuffle(races)
+    return races[:args.races]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--start", default="2026-11-26")
@@ -176,9 +194,20 @@ def main():
     ap.add_argument("--model", default="claude-opus-5-5", choices=list(ai.CLAUDE_MODELS),
                     help="予想させる Claude のモデル（claude-opus-5-5 / claude-fable-5-2）")
     ap.add_argument("--report", action="store_true", help="APIを呼ばずに集計だけ出す")
+    ap.add_argument("--pack", default="", help="レース資料をまとめたファイル（--export-pack で作る）から読む。過去データの取得が要らない")
+    ap.add_argument("--export-pack", default="", help="選んだレースの資料・オッズ・結果を1つのファイルに保存して終わる（APIは呼ばない）")
+    ap.add_argument("--out-dir", default=OUT_DIR, help="結果（1レース1行の .jsonl）を置く場所")
+    ap.add_argument("--workers", type=int, default=1, help="同時に予想させる数")
     args = ap.parse_args()
     if args.report:
-        report()
+        report(args.out_dir)
+        return
+    if args.export_pack:
+        races = select_races(args)
+        os.makedirs(os.path.dirname(os.path.abspath(args.export_pack)), exist_ok=True)
+        with gzip.open(args.export_pack, "wt", encoding="utf-8") as f:
+            json.dump(races, f, ensure_ascii=False, separators=(",", ":"))
+        print(f"保存しました: {args.export_pack}（{len(races)} レース）")
         return
     key = os.environ.get("ANTHROPIC_API_KEY", "")
     if not key:
@@ -186,18 +215,22 @@ def main():
     # 実行環境が別の宛先を ANTHROPIC_BASE_URL に入れていても、Anthropic API に直接つなぐ
     os.environ.pop("ANTHROPIC_BASE_URL", None)
 
-    races = load_races(args.history, args.odds, args.start, args.end)
-    random.Random(20261205).shuffle(races)
-    races = races[:args.races]
-    out = out_path(args.model)
+    races = select_races(args)
+    os.makedirs(args.out_dir, exist_ok=True)
+    out = out_path(args.model, args.out_dir)
     done = set()
     if os.path.exists(out):
         with open(out, encoding="utf-8") as f:
             done = {json.loads(line)["id"] for line in f if line.strip()}
-    print(f"モデル {ai.model_label(args.model)} / 対象 {len(races)} レース（済み {len(done & {r['id'] for r in races})}）")
-    for i, r in enumerate(races, 1):
-        if r["id"] in done:
-            continue
+    todo = [r for r in races if r["id"] not in done]
+    print(f"モデル {ai.model_label(args.model)} / 対象 {len(races)} レース（済み {len(races) - len(todo)}）", flush=True)
+    lock = threading.Lock()
+    stop = threading.Event()
+    count = [0]
+
+    def one(r):
+        if stop.is_set():
+            return
         analysis = service.analyze(r["race"], args.style, r["odds"], True)
         row = {"id": r["id"], "top3": r["top3"], "odds": r["odds"], "data": tickets_of(analysis["cards"])}
         try:
@@ -206,14 +239,20 @@ def main():
             row.update(ai=ai_tickets(res), verdict=res.get("verdict"), usage=res.get("usage"))
         except ai.AIError as e:
             row.update(ai=None, error=str(e))
-            print(f"  {r['id']}: {e}")
+            print(f"  {r['id']}: {e}", flush=True)
             if "APIキー" in str(e) or "残高" in str(e):
-                break
-        with open(out, "a", encoding="utf-8") as f:
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
-        if i % 10 == 0:
-            print(f"{i}/{len(races)}", flush=True)
-    report()
+                stop.set()      # キーの誤り・残高不足は、残りを回しても同じなので止める
+                return
+        with lock:
+            with open(out, "a", encoding="utf-8") as f:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            count[0] += 1
+            if count[0] % 10 == 0:
+                print(f"{count[0]}/{len(todo)}", flush=True)
+
+    with cf.ThreadPoolExecutor(max(1, args.workers)) as ex:
+        list(ex.map(one, todo))
+    report(args.out_dir)
 
 
 if __name__ == "__main__":

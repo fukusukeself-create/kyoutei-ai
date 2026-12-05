@@ -1,0 +1,56 @@
+# AI（Claude）の200レース実地検証を GitHub の上で回す。
+# backtest/run.txt（1行: 「モデル名 レース数」）を書き換えてこのブランチに push すると動く。
+# APIキーはリポジトリの Settings → Secrets and variables → Actions に ANTHROPIC_API_KEY の名前で登録する。
+# 結果は backtest/results/ にコミットされる。途中で止まっても、もう一度動かせば続きから回る。
+name: AI backtest
+
+on:
+  push:
+    branches: [claude/boat-racing-trifecta-form-3xs8kv]
+    paths: [backtest/run.txt]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ai-backtest
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -q "anthropic>=2,<3" google-genai requests beautifulsoup4 numpy
+      - name: Run backtest
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          read -r MODEL RACES < backtest/run.txt
+          case "$MODEL" in claude-opus-5-5|claude-fable-5-2) ;; *) echo "モデル名が正しくありません"; exit 1 ;; esac
+          case "$RACES" in ''|*[!0-9]*) echo "レース数が正しくありません"; exit 1 ;; esac
+          mkdir -p backtest/results
+          set +e
+          timeout 320m python scripts/backtest_ai.py --pack backtest/races-20261126-20261204.json.gz \
+            --model "$MODEL" --races "$RACES" --workers 4 --out-dir backtest/results \
+            > "backtest/results/log-$MODEL.txt" 2>&1
+          echo "exit code $?" >> "backtest/results/log-$MODEL.txt"
+          tail -n 30 "backtest/results/log-$MODEL.txt"
+      - name: Save results
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add backtest/results
+          git diff --cached --quiet && exit 0
+          git commit -q -m "AI検証の結果を保存"
+          for i in 1 2 3; do
+            git pull -q --rebase origin "$GITHUB_REF_NAME" && git push -q origin "HEAD:$GITHUB_REF_NAME" && exit 0
+            sleep 5
+          done
+          exit 1
