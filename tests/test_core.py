@@ -517,3 +517,41 @@ def test_claude_models_fable():
     assert ai.model_label("claude-fable-5-2") == "Claude Fable 5.2"
     assert ai.model_label("unknown-x") == "unknown-x"
     assert set(ai.CLAUDE_PRICES) >= set(ai.CLAUDE_MODELS)
+
+
+def test_habits_update_and_features():
+    hb = {}
+    for _ in range(30):                       # 3コースから30走、うち12回まくりで1着
+        model.update_habits(hb, 3, 2, 1, 5, 0.15)
+    for _ in range(12):
+        model.update_habits(hb, 3, 1, model.TECH_MAKURI, 5, 0.12)
+    assert hb["kim"]["3"][0] == 42 and hb["kim"]["3"][model.TECH_MAKURI] == 12
+    assert model.habit_win_dev(hb, 3, model.TECH_MAKURI) > 0.1            # 全国平均(約5%)よりはっきり高い
+    assert model.habit_win_dev(hb, 3, model.TECH_SASHI) < 0               # 差しでは勝っていない
+    assert model.habit_win_dev({}, 3, model.TECH_MAKURI) == 0.0           # データなしは平均扱い
+    assert model.habit_st_std(hb) is not None and model.habit_st_std({}) is None
+    assert model.habit_venue_dev(hb, 5) == 0.0 or abs(model.habit_venue_dev(hb, 5)) < 1   # 1場だけなら全場との差は小さい
+    inr = {}
+    for _ in range(20):                       # 1コースで20走、10回まくられて負け
+        model.update_habits(inr, 1, 1, 1, 5, 0.14)
+    for _ in range(10):
+        model.update_habits(inr, 1, 3, model.TECH_MAKURI, 5, 0.2)
+    mk, ss = model.habit_c1_lose_dev(inr)
+    assert mk > 0 and ss < 0
+
+    race = make_race()
+    X0, courses = model.build_features(race, use_preview=False)
+    idx = model.FEATURE_NAMES.index
+    assert X0[:, idx("hb_makuri")].tolist() == [0.0] * 6                  # habits が無ければ全部0
+    race["boats"][2]["habits"] = hb
+    race["boats"][0]["habits"] = inr
+    X1, _ = model.build_features(race, use_preview=False)
+    assert X1[2, idx("hb_makuri")] > 0                                    # 3コースの艇にまくり傾向
+    assert X1[0, idx("c1_threat_makuri")] > 0 and X1[0, idx("c1_lose_makuri")] > 0
+    assert X1[2, idx("course3_x_in_lose_makuri")] > 0 and X1[0, idx("course3_x_in_lose_makuri")] == 0
+    assert idx("age") < model.N_PRE_FEATURES                              # 出走表だけの予想でも使う
+
+    text = ai._habit_text(hb, 3)
+    assert "まくり29%" in text and "平均5%" in text
+    assert "まくられ33%" in ai._habit_text(inr, 1)
+    assert ai._habit_text({}, 2) == ""

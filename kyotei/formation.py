@@ -192,7 +192,8 @@ def suggest(P, style: str = DEFAULT_STYLE, odds=None, avoid_trigami: bool = True
     戻り値の trimmed_from は、絞る前の点数（絞っていなければ None）。
 
     skip_favorite が真でオッズがそろっていれば、オッズの1番人気の買い目を買わない（戻り値の skipped にその買い目）。
-    学習外の確定オッズ1,326レースでは、1番人気の3連単を毎レース買うと回収率59%で、どの人気帯よりも低かった。
+    学習外の確定オッズ1,326レースでは1番人気の3連単の回収率が59%と低かったが、1年分・55,858レースでは76.7%で
+    ほかの人気順と変わらなかった（偶然の差）。このため既定では使わない。
     """
     main_pts, sub_pts = STYLES.get(style, STYLES[DEFAULT_STYLE])
     fav = favorite_ticket(odds) if skip_favorite else None

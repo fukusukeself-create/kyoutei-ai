@@ -85,6 +85,28 @@ def _course_stat_text(stats, course) -> str:
     return f"{n}走 1着率{w / n * 100:.0f}% 2連対率{t2 / n * 100:.0f}% 3連対率{t3 / n * 100:.0f}%{st}"
 
 
+def _habit_text(habits, course) -> str:
+    """選手の癖（このコースからの勝ち方 / 1コースでの負け方）を、全国平均と並べた一文にする。データが少なければ空。"""
+    h = habits or {}
+    if course == 1:
+        row = h.get("c1lose")
+        if not row or row[0] < 10:
+            return ""
+        n = row[0]
+        mk = (row[model.TECH_MAKURI] + row[model.TECH_MAKURIZASHI]) / n * 100
+        ss = row[model.TECH_SASHI] / n * 100
+        return (f"1コースでの負け方（{n}走）: まくられ{mk:.0f}%（全国平均{model.BASE_C1_LOSE_MAKURI * 100:.0f}%） "
+                f"差され{ss:.0f}%（平均{model.BASE_C1_LOSE_SASHI * 100:.0f}%）")
+    row = (h.get("kim") or {}).get(str(course))
+    if not row or row[0] < 10:
+        return ""
+    n, c = row[0], course - 1
+    parts = [f"{name}{row[t] / n * 100:.0f}%（平均{base[c] * 100:.0f}%）"
+             for name, t, base in (("まくり", model.TECH_MAKURI, model.BASE_MAKURI), ("差し", model.TECH_SASHI, model.BASE_SASHI),
+                                   ("まくり差し", model.TECH_MAKURIZASHI, model.BASE_MAKURIZASHI))]
+    return f"{course}コースからの勝ち方（{n}走あたり）: " + " ".join(parts)
+
+
 def build_race_text(race, analysis, original=None, stadium=None, trend=None, odds=None) -> str:
     """Geminiに読ませるレース資料（人が読んでも分かる文章形式）。"""
     pred = analysis["pred"]
@@ -109,6 +131,9 @@ def build_race_text(race, analysis, original=None, stadium=None, trend=None, odd
         )
         L.append(f"   今節成績: {_series_text(b.get('series'))}")
         L.append(f"   {c}コースでの過去1年成績: {_course_stat_text(b.get('course_stats'), c)}")
+        habit = _habit_text(b.get("habits"), c)
+        if habit:
+            L.append(f"   {habit}")
 
     if pv and model.has_preview(race):
         L.append("\n■直前情報（展示）")

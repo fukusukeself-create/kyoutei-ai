@@ -1,12 +1,12 @@
 {
- "a": 0.1924,
- "b": 0.8833,
+ "a": 0.2012,
+ "b": 0.8747,
  "meta": {
   "races": 1326,
   "days": "2026-11-26..2026-12-04",
-  "logloss_model": 3.7243,
+  "logloss_model": 3.7225,
   "logloss_market": 3.6731,
-  "logloss_half": 3.6787,
-  "logloss_fitted_cv": 3.6682
+  "logloss_half": 3.678,
+  "logloss_fitted_cv": 3.668
  }
 }

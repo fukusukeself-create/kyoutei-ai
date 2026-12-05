@@ -31,6 +31,12 @@ FEATURE_NAMES = (
     + [f"course{c}_x_nat_win" for c in range(1, 7)]
     + ["series_place", "moved_in", "moved_out"]
     + ["crs_win", "crs_top2", "crs_top3", "crs_st", "course1_x_crs_win"]
+    # 選手の癖（決まり手の傾向・その場での成績・STのばらつきなど）。値は racer_stats.json の habits から作る
+    + ["loc_2", "loc_3", "hb_makuri", "hb_sashi", "hb_makurizashi", "c1_threat_makuri", "c1_threat_sashi",
+       "c1_lose_makuri", "c1_lose_sashi"]
+    + [f"course{c}_x_in_lose_makuri" for c in range(2, 7)]
+    + [f"course{c}_x_in_lose_sashi" for c in range(2, 7)]
+    + ["hb_venue", "hb_st_std", "l_count", "age"]
     # ---- ここから直前情報（展示）がある時だけ値が入る ----
     + [f"course{c}_x_ex_time" for c in range(1, 7)]
     + ["ex_st", "ex_st_flying", "tilt", "weight_adj"]
@@ -68,6 +74,82 @@ def course_stat_values(stats, course):
     return d_win, d_top2, d_top3, d_st
 
 
+# ---- 選手の癖（habits）----
+# コース別の平均着順と、「そのコースから 差し / まくり / まくり差し で勝つ」割合、
+# 「1コースで出て 差し / まくり / まくり差し で負ける」割合の全国平均（2025-12〜2026-12 の約5.5万レース）。
+BASE_PLACE = [2.03, 3.26, 3.355, 3.627, 3.951, 4.6]
+BASE_SASHI = [0.0, 0.0837, 0.0149, 0.0187, 0.004, 0.0021]
+BASE_MAKURI = [0.0, 0.0381, 0.053, 0.0496, 0.0126, 0.0059]
+BASE_MAKURIZASHI = [0.0, 0.0, 0.0482, 0.0268, 0.038, 0.0084]
+BASE_C1_LOSE_SASHI = 0.1215
+BASE_C1_LOSE_MAKURI = 0.157 + 0.1196   # まくり + まくり差し
+TECH_SASHI, TECH_MAKURI, TECH_MAKURIZASHI = 2, 3, 4   # 決まり手の番号（公式・Open API 共通）
+
+
+def _shrunk_dev(got, n, base):
+    """実績の割合を、出走数が少ないほど全国平均に寄せたうえで、平均との差にする。"""
+    return (got + SHRINK_N * base) / (n + SHRINK_N) - base
+
+
+def habit_win_dev(habits, course, tech):
+    """その選手が、このコースから tech（決まり手番号）で勝つ割合の、全国平均との差。"""
+    base = {TECH_SASHI: BASE_SASHI, TECH_MAKURI: BASE_MAKURI, TECH_MAKURIZASHI: BASE_MAKURIZASHI}[tech][course - 1]
+    row = ((habits or {}).get("kim") or {}).get(str(course))
+    if not row:
+        return 0.0
+    return _shrunk_dev(row[tech], row[0], base)
+
+
+def habit_c1_lose_dev(habits):
+    """その選手が1コースの時に (まくり・まくり差しで負ける割合, 差しで負ける割合) の、全国平均との差。"""
+    row = (habits or {}).get("c1lose")
+    if not row:
+        return 0.0, 0.0
+    return (_shrunk_dev(row[TECH_MAKURI] + row[TECH_MAKURIZASHI], row[0], BASE_C1_LOSE_MAKURI),
+            _shrunk_dev(row[TECH_SASHI], row[0], BASE_C1_LOSE_SASHI))
+
+
+def habit_venue_dev(habits, jcd):
+    """その場での着順の良さ（コースの平均着順との差。プラスが良い）から、全場での良さを引いたもの。"""
+    h = habits or {}
+    v = (h.get("vperf") or {}).get(str(jcd))
+    if not v:
+        return 0.0
+    a = h.get("perf") or [0, 0.0]
+    overall = a[1] / (a[0] + 10.0)
+    return v[1] / (v[0] + 10.0) - overall * v[0] / (v[0] + 10.0)
+
+
+def habit_st_std(habits):
+    """スタートタイミングのばらつき（標準偏差）。出走が少なければ None。"""
+    s = (habits or {}).get("stv")
+    if not s or s[0] < 5:
+        return None
+    var = max(s[2] / s[0] - (s[1] / s[0]) ** 2, 0.0)
+    return (var ** 0.5 * s[0] + 0.06 * 10) / (s[0] + 10)
+
+
+def update_habits(habits, course, place, technique, jcd, st=None):
+    """1走ぶんの結果で habits を更新する（学習スクリプトが使う）。technique はそのレースの決まり手番号。"""
+    kim = habits.setdefault("kim", {}).setdefault(str(course), [0] * 7)
+    kim[0] += 1
+    if place == 1 and technique and 1 <= technique <= 6:
+        kim[technique] += 1
+    if course == 1:
+        lose = habits.setdefault("c1lose", [0] * 7)
+        lose[0] += 1
+        if place != 1 and technique and 1 <= technique <= 6:
+            lose[technique] += 1
+    d = round(BASE_PLACE[course - 1] - place, 3)
+    a = habits.setdefault("perf", [0, 0.0])
+    a[0] += 1; a[1] = round(a[1] + d, 3)
+    v = habits.setdefault("vperf", {}).setdefault(str(jcd), [0, 0.0])
+    v[0] += 1; v[1] = round(v[1] + d, 3)
+    if st is not None:
+        s = habits.setdefault("stv", [0, 0.0, 0.0])
+        s[0] += 1; s[1] = round(s[1] + st, 4); s[2] = round(s[2] + st * st, 5)
+
+
 _racer_stats_cache = {}
 
 
@@ -82,11 +164,15 @@ def load_racer_stats(path=RACER_STATS_PATH):
 
 
 def attach_racer_stats(race, table=None):
-    """各艇に course_stats（選手のコース別成績）を付ける。"""
-    racers = (table or load_racer_stats()).get("racers", {})
+    """各艇に course_stats（選手のコース別成績）と habits（選手の癖）を付ける。"""
+    table = table or load_racer_stats()
+    racers = table.get("racers", {})
+    habits = table.get("habits", {})
     for b in race["boats"]:
         if not b.get("course_stats"):
             b["course_stats"] = racers.get(str(b.get("toban")), {})
+        if not b.get("habits"):
+            b["habits"] = habits.get(str(b.get("toban")), {})
     return race
 
 
@@ -200,10 +286,39 @@ def build_features(race, use_preview=True):
     motor_3 = _rel([(_num(b.get("motor_3")) or None) for b in boats])
     boat_2 = _rel([(_num(b.get("boat_2")) or None) for b in boats])
     weight = _rel([(_num(b.get("weight")) or None) for b in boats])
+    loc_2 = _rel([(_num(b.get("loc_2")) or None) for b in boats])
+    loc_3 = _rel([(_num(b.get("loc_3")) or None) for b in boats])
+    age = _rel([_num(b.get("age")) for b in boats])
+    jcd = race.get("jcd")
+    by_course = {courses[i]: boats[i] for i in range(6)}
+    in_lose_mk, in_lose_ss = habit_c1_lose_dev(by_course[1].get("habits")) if 1 in by_course else (0.0, 0.0)
+    hb_venue = _rel([habit_venue_dev(b.get("habits"), jcd) for b in boats])
+    hb_st_std = _rel([habit_st_std(b.get("habits")) for b in boats])
 
     for i, b in enumerate(boats):
         c = courses[i]
         X[i, c - 1] = 1.0
+        hb = b.get("habits")
+        X[i, _IDX["loc_2"]] = loc_2[i] / 10.0
+        X[i, _IDX["loc_3"]] = loc_3[i] / 10.0
+        if c >= 2:
+            X[i, _IDX["hb_makuri"]] = habit_win_dev(hb, c, TECH_MAKURI) * 10.0
+            X[i, _IDX["hb_sashi"]] = habit_win_dev(hb, c, TECH_SASHI) * 10.0
+            X[i, _IDX["hb_makurizashi"]] = habit_win_dev(hb, c, TECH_MAKURIZASHI) * 10.0
+            X[i, _IDX[f"course{c}_x_in_lose_makuri"]] = in_lose_mk * 10.0
+            X[i, _IDX[f"course{c}_x_in_lose_sashi"]] = in_lose_ss * 10.0
+        else:
+            X[i, _IDX["c1_threat_makuri"]] = sum(
+                habit_win_dev(by_course[k].get("habits"), k, TECH_MAKURI)
+                + habit_win_dev(by_course[k].get("habits"), k, TECH_MAKURIZASHI) for k in range(2, 7) if k in by_course) * 10.0
+            X[i, _IDX["c1_threat_sashi"]] = sum(
+                habit_win_dev(by_course[k].get("habits"), k, TECH_SASHI) for k in range(2, 5) if k in by_course) * 10.0
+            X[i, _IDX["c1_lose_makuri"]] = in_lose_mk * 10.0
+            X[i, _IDX["c1_lose_sashi"]] = in_lose_ss * 10.0
+        X[i, _IDX["hb_venue"]] = hb_venue[i]
+        X[i, _IDX["hb_st_std"]] = hb_st_std[i] * 10.0
+        X[i, _IDX["l_count"]] = min(_num(b.get("l"), 0.0) or 0.0, 2.0)
+        X[i, _IDX["age"]] = age[i] / 10.0
         X[i, _IDX["nat_win"]] = nat_win[i]
         X[i, _IDX["loc_win"]] = loc_win[i]
         X[i, _IDX["nat_2"]] = nat_2[i] / 10.0
