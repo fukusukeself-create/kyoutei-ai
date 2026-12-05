@@ -13,7 +13,9 @@ import os
 import re
 import time
 
-from . import formation, model
+import numpy as np
+
+from . import formation, model, motors
 from .sources import VENUES
 
 # 選べる Claude のモデル（表示名, 一言）。既定は Opus 5.5。
@@ -135,6 +137,17 @@ def build_race_text(race, analysis, original=None, stadium=None, trend=None, odd
         if habit:
             L.append(f"   {habit}")
 
+    if any("motor_hist" in b for b in race["boats"]):
+        fav = int(np.argmax(pred["win"])) + 1
+        mc = motors.check(race, fav)
+        L.append("\n■モーターの近況（機力チェック）")
+        L.append("この場の過去レースを公式データから集計（前日まで）。乗った選手のふだんの成績を差し引いてあるので、"
+                 "プラスならモーターそのものが出ている。着順の良さ＝平均より何着ぶん良いか、展示タイム＝同じレースの平均より何秒速いか。"
+                 "評価は ◎とても良い ○良い －ふつう △やや弱い ×弱い。")
+        for b in race["boats"]:
+            L.append(f"{b['boat']}号艇 モーター{b.get('motor_no') or '?'}号: {motors.describe(b.get('motor_hist'))}")
+        L.append("まとめ: " + mc["headline"] + (f" ※{mc['warning']}" if mc["warning"] else ""))
+
     if pv and model.has_preview(race):
         L.append("\n■直前情報（展示）")
         L.append(f"気象: {pv.get('weather') or '?'} 気温{_f(pv.get('temp'), '{:.0f}')}℃ 水温{_f(pv.get('water_temp'), '{:.0f}')}℃ "
@@ -210,7 +223,7 @@ OUTPUT_SPEC = """{
   "slit": "予想する進入隊形。例 123/456",
   "scenario": "スタートから1マークの展開予想を3〜5文で。誰が攻めて誰が残るか",
   "boats": [
-    {"boat": 1, "mark": "◎ ○ ▲ △ のどれか、または空文字", "comment": "その艇の評価を1文で（機力・スタート・コース相性など根拠つき）"}
+    {"boat": 1, "mark": "◎ ○ ▲ △ のどれか、または空文字", "comment": "その艇の評価を1〜2文で（モーターの良し悪しに必ず触れ、スタート・コース相性など根拠つき）"}
   ],
   "main": {"first": [1], "second": [2, 3], "third": [2, 3, 4], "reason": "この買い目にした理由を1〜2文で"},
   "sub": {"first": [2], "second": [1], "third": [3, 4], "reason": "本線が外れるならどういう展開か、を1〜2文で"},
@@ -286,11 +299,13 @@ def build_instructions(style: str) -> str:
 
 # 予想の進め方
 1. 進入隊形を決める（スタート展示の進入があればそれを重視。進入固定なら枠なり）。
-2. スタート（展示ST・平均ST・F持ち）と機力（展示タイム・オリジナル展示・モーター・今節成績）から、1マークの展開を組み立てる。
-3. 風・波・この場のコース傾向・本日の決まり手の傾向で補正する。
-4. データ予想モデルの確率は過去約6万レースの統計から出した土台。基本はこれを尊重し、資料から読み取れる明確な理由がある時だけ動かす。
-5. オッズがあれば、買い目ごとに「来る可能性」と「オッズ」が釣り合っているかを確かめる。
-6. 買い目をフォーメーションで決め、最後にこのレースを買う価値（verdict）を判定する。
+2. 「モーターの近況（機力チェック）」を必ず確認する。評価が△・×の艇を1着の軸にする時、◎・○の艇を買い目から外す時は、
+   その艇の comment に理由を書く。今日の展示タイム・オリジナル展示・部品交換と食い違う時は、今日の展示のほうを重く見る。
+3. スタート（展示ST・平均ST・F持ち）と機力（モーターの近況・展示タイム・オリジナル展示・今節成績）から、1マークの展開を組み立てる。
+4. 風・波・この場のコース傾向・本日の決まり手の傾向で補正する。
+5. データ予想モデルの確率は過去約6万レースの統計から出した土台。基本はこれを尊重し、資料から読み取れる明確な理由がある時だけ動かす。
+6. オッズがあれば、買い目ごとに「来る可能性」と「オッズ」が釣り合っているかを確かめる。
+7. 買い目をフォーメーションで決め、最後にこのレースを買う価値（verdict）を判定する。
 
 # 買い目のルール
 - 券種は3連単。first=1着候補、second=2着候補、third=3着候補（艇番 1〜6 の数字の配列）。

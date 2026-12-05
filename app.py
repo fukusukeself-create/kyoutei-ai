@@ -16,7 +16,7 @@ import fresh_modules
 # 新しい版が届いた直後に、古い kyotei パッケージがメモリに残っていたら読み込み直す（import より前に行う）
 fresh_modules.ensure_fresh("kyotei", os.path.join(os.path.dirname(os.path.abspath(__file__)), "kyotei"))
 
-from kyotei import ai, formation, model, service, sources  # noqa: E402
+from kyotei import ai, formation, model, motors, service, sources  # noqa: E402
 from kyotei.sources import SourceError, VENUES  # noqa: E402
 
 st.set_page_config(page_title="競艇AI予想", page_icon="🚤", layout="centered", initial_sidebar_state="collapsed")
@@ -234,6 +234,48 @@ def program_table(race, courses):
     return ("<div class='tw'><table class='t'><tr><th>枠</th><th>選手</th><th>全国勝率<br>2連率</th><th>当地勝率<br>2連率</th>"
             "<th>モーター<br>2連率</th><th>平均ST<br>F/L</th><th>このコースの<br>1着率</th><th>今節の着順</th></tr>"
             + rows + "</table></div>")
+
+
+def motor_table(race, pv, favorite):
+    """モーターの良し悪し（機力チェック）。毎レース必ず出す。"""
+    mc = motors.check(race, favorite)
+    ex = {b: v.get("ex_time") for b, v in ((pv or {}).get("boats") or {}).items() if v.get("ex_time")}
+    rank = {b: i + 1 for i, (b, _) in enumerate(sorted(ex.items(), key=lambda kv: kv[1]))}
+    color = {"◎": "#b91c1c", "○": "#c2410c", "－": "#475569", "△": "#1d4ed8", "×": "#1e3a8a", "？": "#94a3b8"}
+
+    def signed(v, unit, digits):
+        if abs(v) < 0.5 * 10 ** -digits:
+            return f"±0{unit}"
+        return f"<span class='{'best' if v > 0 else ''}'>{v:+.{digits}f}{unit}</span>"
+
+    rows = ""
+    for b in race["boats"]:
+        h = b.get("motor_hist")
+        p = ((pv or {}).get("boats") or {}).get(b["boat"], {})
+        parts = " ".join(x for x in [p.get("parts"), p.get("propeller")] if x)
+        today = f"{ex[b['boat']]:.2f} <small>{rank[b['boat']]}位</small>" if b["boat"] in ex else "-"
+        if h is None or h["n"] < motors.MIN_STARTS:
+            body = ("<td><b style='color:#94a3b8;'>？</b><br><small>データ不足</small></td><td>-</td><td>-</td><td>-</td>")
+        else:
+            pair = f"{signed(h['pair'], '秒', 3)}<br><small>{h['pair_n']}走</small>" if h.get("pair_n") else "-"
+            body = (f"<td><b style='font-size:1.25rem;color:{color.get(h['mark'], '#475569')};'>{esc(h['mark'])}</b><br>"
+                    f"<small>{esc(h['label'])}</small></td>"
+                    f"<td>{signed(h['perf'], '着', 2)}<br><small>約{h['n']:.0f}走ぶん</small></td>"
+                    f"<td>{signed(h['exd'], '秒', 3)}<br><small>直近 {h['exd_fast']:+.3f}</small></td><td>{pair}</td>")
+        rows += (f"<tr><td>{chip(b['boat'])}</td><td>No.{esc(b.get('motor_no') or '-')}<br>"
+                 f"<small>2連率 {fnum(b.get('motor_2'), '{:.0f}')}%</small></td>{body}<td>{today}</td>"
+                 f"<td>{fnum(b.get('boat_2'), '{:.0f}')}%</td><td class='l'>{esc(parts) or '-'}</td></tr>")
+    warn = (f"<div style='margin-top:6px;color:#b45309;'>⚠ {esc(mc['warning'])}</div>" if mc["warning"] else "")
+    until = race.get("motor_until") or ""
+    until_txt = f"{until[:4]}/{until[4:6]}/{until[6:]}" if len(until) == 8 else "?"
+    return (f"<div class='card'><b>{esc(mc['headline'])}</b>{warn}</div>"
+            "<div class='tw'><table class='t'><tr><th>枠</th><th>モーター</th><th>総合評価</th>"
+            "<th>着順の良さ<br><small>選手の力を除く</small></th><th>展示タイム<br><small>ふだんの速さ</small></th>"
+            "<th>今節の展示<br><small>この選手で</small></th><th>今日の展示</th><th>ボート<br>2連率</th><th>部品交換など</th></tr>"
+            + rows + "</table></div>"
+            f"<div class='note'>この場の過去レース（{esc(until_txt)}まで）を公式データから集計。乗った選手のふだんの成績を差し引いているので、"
+            "プラス（赤字）ならモーターそのものが出ています。着順の良さ＝平均より何着ぶん良いか／展示タイム＝同じレースの平均より何秒速いか。"
+            "新しいレースほど重く数えます（30日で半分）。評価は ◎とても良い ○良い －ふつう △やや弱い ×弱い。</div>")
 
 
 def preview_table(race, pv, original):
@@ -589,6 +631,10 @@ else:
     show_html(prob_table(race, analysis, ai_result))
     show_html('<div class="note">◎本命 ○対抗 ▲単穴 △連下。確率はデータ予想モデルの計算値'
               + ('に、いまのオッズ（みんなの評価）を、過去レースで一番当たった割合（オッズ寄り）で取り込んだものです。' if pred.get("market") else 'です。') + '</div>')
+
+    # ---------- モーター（毎レース必ず確認する） ----------
+    show_html('<div class="sec">🔧 モーターの良し悪し（機力チェック）</div>')
+    show_html(motor_table(race, pv, int(max(range(6), key=lambda i: pred["win"][i])) + 1))
 
     with st.expander("もっと当てやすい券種で買うなら（2連単・2連複・3連複・単勝）"):
         show_html('<div class="note">3連単は1〜3着を順番どおり当てる一番むずかしい券種です。当たりやすさを優先するなら下の券種もあります。</div>')

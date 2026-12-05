@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures as cf
+import copy
 import datetime
 import glob
 import json
@@ -31,7 +32,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from kyotei import model, openapi, service, sources  # noqa: E402
+from kyotei import model, motors, openapi, service, sources  # noqa: E402
 from train_model import download_day  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
@@ -81,10 +82,12 @@ def build(history_files, odds_cache, start):
     weights = model.load_weights()
     stats = model.load_racer_stats()
     series_hist = {}
+    book = copy.deepcopy(motors.load_book())   # モーターの近況。学習時の帳面に、学習外の日を1日ずつ足していく
     P, A, Y, D = [], [], [], []
     for fn in sorted(history_files):
         with open(fn, encoding="utf-8") as f:
             day = json.load(f)
+        day_ord = motors.ordinal(os.path.basename(fn)[:8])
         previews = {openapi.race_key(r): r for r in day["previews"]}
         results = {openapi.race_key(r): r for r in day["results"]}
         for rec in sorted(day["programs"], key=lambda r: (r["race_stadium_number"], r["race_number"])):
@@ -100,6 +103,7 @@ def build(history_files, odds_cache, start):
                     h = series_hist.get((race["jcd"], b["toban"]), [])
                     b["series"] = [{"place": p} for (do, p) in h if dord - do <= 6]
                 model.attach_racer_stats(race, stats)
+                motors.attach(race, book, day_ord)
                 pv = previews.get(key)
                 race["preview"] = openapi.preview_to_dict(pv) if pv else None
                 r = openapi.result_to_dict(res)
@@ -119,6 +123,7 @@ def build(history_files, odds_cache, start):
                 p = b.get("racer_place_number")
                 if p and 1 <= p <= 6 and b.get("racer_number"):
                     series_hist.setdefault((int(rec["race_stadium_number"]), b["racer_number"]), []).append((dord, p))
+        motors.update_day(book, day["programs"], day["previews"], day["results"], day_ord)
     return np.array(P), np.array(A), np.array(Y), np.array(D)
 
 

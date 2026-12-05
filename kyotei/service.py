@@ -7,7 +7,10 @@ import datetime
 import threading
 import time
 
-from . import formation, model, openapi, sources
+import json
+import os
+
+from . import formation, model, motors, openapi, sources
 from .sources import SourceError
 
 JST = datetime.timezone(datetime.timedelta(hours=9))
@@ -115,7 +118,72 @@ def get_program(jcd: int, rno: int, hd: str) -> dict:
             raise SourceError("出走表を取得できませんでした（6艇そろっていません）。") from e
         race["note"] = "公式サイトに接続できなかったため、予備データ(Boatrace Open API)の出走表です。今節成績は表示されません。"
     model.attach_racer_stats(race)
+    motors.attach(race, motor_book(hd), motors.ordinal(hd))
     return race
+
+
+# ---------------------------------------------------------------------------
+# モーターの近況（機力）
+# ---------------------------------------------------------------------------
+MOTOR_CATCHUP_DAYS = 60     # 学習時の帳面が古い時に、さかのぼって足す最大日数
+MOTOR_RETRY_SEC = 600.0     # 前日ぶんがまだ公開されていない時に、取り直すまでの間隔
+MOTOR_CACHE_PATH = os.path.join(os.path.dirname(__file__), "..", ".cache", "motor_book.json")
+_motor_state = {"book": None, "tried": {}}
+_motor_lock = threading.Lock()
+
+
+def _fetch_motor_day(dord: int):
+    hd = motors.hd_of(dord)
+    return dord, {kind: sources.fetch_openapi_day_raw(kind, hd) for kind in ("programs", "previews", "results")}
+
+
+def motor_book(hd: str) -> dict:
+    """hd の前日までのレースを反映した、モーターの帳面。
+
+    学習時に保存した帳面（kyotei/motor_stats.json）に、その後の日のレースを Boatrace Open API から足す。
+    足した結果は .cache に保存し、次からは新しい日のぶんだけ取る。取れない日があってもエラーにはしない
+    （その日より前までの帳面で評価する）。
+    """
+    target = motors.ordinal(hd) - 1
+    with _motor_lock:
+        book = _motor_state["book"]
+        if book is None:
+            book = copy.deepcopy(motors.load_book())
+            try:
+                with open(MOTOR_CACHE_PATH, encoding="utf-8") as f:
+                    cached = json.load(f)
+                if cached.get("until", 0) > book.get("until", 0):
+                    book = cached
+            except (OSError, ValueError):
+                pass
+            _motor_state["book"] = book
+        if book.get("until", 0) >= target:
+            return book
+        if time.time() - _motor_state["tried"].get(target, 0) < MOTOR_RETRY_SEC:
+            return book
+        _motor_state["tried"] = {target: time.time()}
+        start = max(book.get("until", 0) + 1, target - MOTOR_CATCHUP_DAYS + 1)
+        try:
+            with cf.ThreadPoolExecutor(max_workers=6) as ex:
+                fetched = dict(ex.map(_fetch_motor_day, range(start, target + 1)))
+        except Exception:
+            return book
+        changed = False
+        for dord in range(start, target + 1):
+            day = fetched.get(dord) or {}
+            if not day.get("results") or not day.get("programs"):
+                if target - dord < 2:
+                    break   # 直近の日がまだ公開されていない。次の機会に取り直す
+                continue
+            motors.update_day(book, day["programs"], day.get("previews") or [], day["results"], dord)
+            changed = True
+        if changed:
+            try:
+                os.makedirs(os.path.dirname(MOTOR_CACHE_PATH), exist_ok=True)
+                motors.save_book(book, MOTOR_CACHE_PATH)
+            except OSError:
+                pass
+        return book
 
 
 def get_preview(jcd: int, rno: int, hd: str) -> dict | None:

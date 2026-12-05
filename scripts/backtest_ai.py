@@ -20,6 +20,7 @@ Opus 5.5 は1レース約0.1ドル、Fable 5.2 は約0.2ドル）:
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime
 import json
 import os
@@ -30,7 +31,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from kyotei import ai, formation, model, openapi, service  # noqa: E402
+from kyotei import ai, formation, model, motors, openapi, service  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 OUT_DIR = os.path.join(ROOT, ".cache")
@@ -55,6 +56,7 @@ def load_races(history, odds_cache, start, end):
     days = [s - datetime.timedelta(days=i) for i in range(7, 0, -1)]
     days += [s + datetime.timedelta(days=i) for i in range((e - s).days + 1)]
     series_hist, out = {}, []
+    book = copy.deepcopy(motors.load_book())   # モーターの近況。学習時の帳面に、学習外の日を1日ずつ足していく
     for d in days:
         fn = os.path.join(history, d.strftime("%Y%m%d") + ".json")
         if not os.path.exists(fn):
@@ -76,6 +78,7 @@ def load_races(history, odds_cache, start, end):
                     h = series_hist.get((race["jcd"], b["toban"]), [])
                     b["series"] = [{"place": p} for (do, p) in h if dord - do <= 6]
                 model.attach_racer_stats(race, stats)
+                motors.attach(race, book, d.toordinal())
                 pv = previews.get(key)
                 race["preview"] = openapi.preview_to_dict(pv) if pv else None
                 r = openapi.result_to_dict(res)
@@ -88,6 +91,7 @@ def load_races(history, odds_cache, start, end):
                 p = b.get("racer_place_number")
                 if p and 1 <= p <= 6 and b.get("racer_number"):
                     series_hist.setdefault((int(rec["race_stadium_number"]), b["racer_number"]), []).append((dord, p))
+        motors.update_day(book, day["programs"], day["previews"], day["results"], d.toordinal())
     return out
 
 

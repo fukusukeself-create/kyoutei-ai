@@ -37,6 +37,8 @@ FEATURE_NAMES = (
     + [f"course{c}_x_in_lose_makuri" for c in range(2, 7)]
     + [f"course{c}_x_in_lose_sashi" for c in range(2, 7)]
     + ["hb_venue", "hb_st_std", "l_count", "age"]
+    # モーターの近況（選手の力を差し引いた着順の良さ・展示タイムの速さ）。値は motors.attach が付ける motor_hist から作る
+    + ["m_perf", "m_exd", "m_exd_fast", "m_pair"]
     # ---- ここから直前情報（展示）がある時だけ値が入る ----
     + [f"course{c}_x_ex_time" for c in range(1, 7)]
     + ["ex_st", "ex_st_flying", "tilt", "weight_adj"]
@@ -72,6 +74,60 @@ def course_stat_values(stats, course):
     d_top3 = (t3 + SHRINK_N * BASE_TOP3[c]) / (n + SHRINK_N) - BASE_TOP3[c]
     d_st = (st_sum + SHRINK_N * BASE_ST[c]) / (st_n + SHRINK_N) - BASE_ST[c]
     return d_win, d_top2, d_top3, d_st
+
+
+# ---- 選手の得意・苦手なコース ----
+PROFILE_MIN_TOTAL = 20     # 全コース合わせてこれ未満の出走なら判定しない
+PROFILE_MIN_COURSE = 10    # そのコースでこれ未満の出走なら「得意・苦手」を付けない
+PROFILE_CUT = 0.15         # 着順点の差がこれ以上で得意、これ以下（マイナス）で苦手
+
+
+def _logit(p):
+    return math.log(p / (1.0 - p))
+
+
+_BASE_LOGITS = [[_logit(base[c]) for base in (BASE_WIN, BASE_TOP2, BASE_TOP3)] for c in range(6)]
+
+
+def _expected_points(theta, c):
+    """力が theta の選手が c コース（0始まり）から走った時に見込まれる着順点（1着3点・2着2点・3着1点）。"""
+    return sum(1.0 / (1.0 + math.exp(-(lg + theta))) for lg in _BASE_LOGITS[c])
+
+
+def course_profile(stats):
+    """選手のコース別成績から、コースごとの成績と「得意・苦手」を出す。
+
+    強い選手はどのコースでも平均より上なので、全国平均との差ではなく「その選手自身の力から見込まれる成績」と比べる。
+    力（theta）は全コースの着順点の合計に合うように決め、各コースで実際の着順点が見込みよりどれだけ多いかを
+    1走あたりにして（出走数が少ないコースは0に寄せて）dev とする。
+    戻り値: {コース: {"n", "win", "top2", "top3", "dev", "mark"}}（mark は "得意" / "苦手" / ""）。
+    """
+    rows = {}
+    for c in range(1, 7):
+        row = (stats or {}).get(str(c)) or (stats or {}).get(c)
+        if row and row[0]:
+            n, w, t2, t3 = (list(row) + [0] * 4)[:4]
+            rows[c] = (n, w, t2, t3)
+    total = sum(r[0] for r in rows.values())
+    out = {c: {"n": r[0], "win": r[1] / r[0], "top2": r[2] / r[0], "top3": r[3] / r[0], "dev": 0.0, "mark": ""}
+           for c, r in rows.items()}
+    if total < PROFILE_MIN_TOTAL:
+        return out
+    points = sum(r[1] + r[2] + r[3] for r in rows.values())
+    lo, hi = -6.0, 6.0
+    for _ in range(40):
+        mid = (lo + hi) / 2.0
+        if sum(r[0] * _expected_points(mid, c - 1) for c, r in rows.items()) < points:
+            lo = mid
+        else:
+            hi = mid
+    theta = (lo + hi) / 2.0
+    for c, r in rows.items():
+        dev = (r[1] + r[2] + r[3] - r[0] * _expected_points(theta, c - 1)) / (r[0] + SHRINK_N)
+        out[c]["dev"] = dev
+        if r[0] >= PROFILE_MIN_COURSE:
+            out[c]["mark"] = "得意" if dev >= PROFILE_CUT else "苦手" if dev <= -PROFILE_CUT else ""
+    return out
 
 
 # ---- 選手の癖（habits）----
@@ -294,6 +350,11 @@ def build_features(race, use_preview=True):
     in_lose_mk, in_lose_ss = habit_c1_lose_dev(by_course[1].get("habits")) if 1 in by_course else (0.0, 0.0)
     hb_venue = _rel([habit_venue_dev(b.get("habits"), jcd) for b in boats])
     hb_st_std = _rel([habit_st_std(b.get("habits")) for b in boats])
+    mh = [b.get("motor_hist") or {} for b in boats]
+    m_perf = _rel([h.get("perf", 0.0) for h in mh])
+    m_exd = _rel([h.get("exd", 0.0) for h in mh])
+    m_exd_fast = _rel([h.get("exd_fast", 0.0) for h in mh])
+    m_pair = _rel([h.get("pair", 0.0) for h in mh])
 
     for i, b in enumerate(boats):
         c = courses[i]
@@ -319,6 +380,10 @@ def build_features(race, use_preview=True):
         X[i, _IDX["hb_st_std"]] = hb_st_std[i] * 10.0
         X[i, _IDX["l_count"]] = min(_num(b.get("l"), 0.0) or 0.0, 2.0)
         X[i, _IDX["age"]] = age[i] / 10.0
+        X[i, _IDX["m_perf"]] = m_perf[i]
+        X[i, _IDX["m_exd"]] = m_exd[i] * 10.0
+        X[i, _IDX["m_exd_fast"]] = m_exd_fast[i] * 10.0
+        X[i, _IDX["m_pair"]] = m_pair[i] * 10.0
         X[i, _IDX["nat_win"]] = nat_win[i]
         X[i, _IDX["loc_win"]] = loc_win[i]
         X[i, _IDX["nat_2"]] = nat_2[i] / 10.0

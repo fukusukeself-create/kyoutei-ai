@@ -28,7 +28,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from kyotei import model, openapi  # noqa: E402
+from kyotei import model, motors, openapi  # noqa: E402
 
 JST = datetime.timezone(datetime.timedelta(hours=9))
 
@@ -76,6 +76,7 @@ def load_dataset(files):
     series_hist = {}  # (jcd, 登番) -> [(日付ordinal, 着順)]
     racer_stats = {}  # 登番(str) -> {コース(str): [出走, 1着, 2連対, 3連対, ST合計, ST回数]}
     habits = {}       # 登番(str) -> 選手の癖（決まり手の傾向・場ごとの成績・STのばらつき）。model.update_habits が作る
+    book = motors.new_book()  # モーターの近況。特徴量には前日までのレースだけを使い、1日ぶん終わってから足す
     Xp, Xl, C_pre, C_live, V, Y, D, has_live = [], [], [], [], [], [], [], []
     for fn in sorted(files):
         with open(fn, encoding="utf-8") as f:
@@ -83,6 +84,7 @@ def load_dataset(files):
         previews = {openapi.race_key(r): r for r in day["previews"]}
         results = {openapi.race_key(r): r for r in day["results"]}
         progs = sorted(day["programs"], key=lambda r: (r["race_stadium_number"], r["race_number"]))
+        day_ord = motors.ordinal(os.path.basename(fn)[:8])
         for rec in progs:
             key = openapi.race_key(rec)
             res = results.get(key)
@@ -96,6 +98,7 @@ def load_dataset(files):
                     b["series"] = [{"place": p} for (do, p) in h if dord - do <= 6]
                     b["course_stats"] = racer_stats.get(str(b["toban"]), {})
                     b["habits"] = habits.get(str(b["toban"]), {})
+                motors.attach(race, book, day_ord)
                 pv = previews.get(key)
                 race["preview"] = openapi.preview_to_dict(pv) if pv else None
                 r = openapi.result_to_dict(res)
@@ -124,6 +127,7 @@ def load_dataset(files):
                         row[4] = round(row[4] + st, 2); row[5] += 1
                     model.update_habits(habits.setdefault(str(b["racer_number"]), {}), c, p,
                                         res.get("race_technique_number"), int(rec["race_stadium_number"]), st)
+        motors.update_day(book, day["programs"], day["previews"], day["results"], day_ord)
         # 古い履歴を掃除
         if len(series_hist) > 20000:
             for k in list(series_hist):
@@ -137,6 +141,7 @@ def load_dataset(files):
         "has_live": np.asarray(has_live),
         "racer_stats": racer_stats,
         "habits": habits,
+        "motor_book": book,
     }
 
 
@@ -295,6 +300,9 @@ def main():
         json.dump({"meta": {"until": end.isoformat(), "days": len(files)}, "racers": ds["racer_stats"],
                    "habits": ds["habits"]}, f, ensure_ascii=False, separators=(",", ":"))
     print(f"保存しました: {stats_out}")
+    motor_out = os.path.join(os.path.dirname(os.path.abspath(args.out)), "motor_stats.json")
+    motors.save_book(ds["motor_book"], motor_out)
+    print(f"保存しました: {motor_out}（モーター {len(ds['motor_book']['motors'])} 基）")
 
 
 if __name__ == "__main__":

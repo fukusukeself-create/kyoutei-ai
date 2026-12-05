@@ -589,6 +589,14 @@ def fetch_openapi_day(kind: str, hd: str) -> list[dict]:
     return recs
 
 
+def fetch_openapi_day_raw(kind: str, hd: str) -> list[dict]:
+    """過去の日の1日ぶんを、覚えずにそのまま取る（モーターの帳面を最新にする時に、何十日ぶんも続けて取るため）。"""
+    try:
+        return _get_json(openapi.day_url(kind, hd)).get(kind, [])
+    except SourceError:
+        return []
+
+
 def _fetch_openapi_day(kind: str, hd: str) -> list[dict]:
     try:
         data = _get_json(openapi.day_url(kind, hd))
