@@ -175,22 +175,40 @@ def has_all_odds(odds) -> bool:
     return bool(odds) and len(odds) >= 120 and all(v and v > 0 for v in odds.values())
 
 
-def suggest(P, style: str = DEFAULT_STYLE, odds=None, avoid_trigami: bool = True) -> dict:
+def favorite_ticket(odds) -> tuple[int, int, int] | None:
+    """3連単オッズでいちばん売れている（オッズが最も低い）買い目。オッズがそろっていなければ None。"""
+    if not has_all_odds(odds):
+        return None
+    key = min(odds, key=lambda k: odds[k])
+    return tuple(int(x) for x in key.split("-"))
+
+
+def suggest(P, style: str = DEFAULT_STYLE, odds=None, avoid_trigami: bool = True, skip_favorite: bool = False) -> dict:
     """データ予想で作る買い目（本線＋抑え）。
 
     オッズが120通りそろっていて avoid_trigami が真なら、「どれが当たっても購入額を上回る」ところまで
     点数を段階的に減らす（トリガミ回避）。確定オッズつき1,380レースの検証では、バランスの買い目で
     当たった時の42%が購入額割れだったのが0%になり、回収率は76.9%→80.4%、1レースあたりの損は約半分になった。
     戻り値の trimmed_from は、絞る前の点数（絞っていなければ None）。
+
+    skip_favorite が真でオッズがそろっていれば、オッズの1番人気の買い目を買わない（戻り値の skipped にその買い目）。
+    学習外の確定オッズ1,326レースでは、1番人気の3連単を毎レース買うと回収率59%で、どの人気帯よりも低かった。
     """
     main_pts, sub_pts = STYLES.get(style, STYLES[DEFAULT_STYLE])
+    fav = favorite_ticket(odds) if skip_favorite else None
+    if fav:
+        P = np.array(P, dtype=float)
+        P[fav[0] - 1, fav[1] - 1, fav[2] - 1] = 0.0
+        P = P / P.sum()
     out = _build(P, main_pts, sub_pts)
     out["trimmed_from"] = None
+    out["skipped"] = fav
     if not (avoid_trigami and has_all_odds(odds) and out["main"]):
         return out
 
     def tickets(f):
-        return expand(f["main"]) + (expand(f["sub"]) if f["sub"] else [])
+        tk = expand(f["main"]) + (expand(f["sub"]) if f["sub"] else [])
+        return [t for t in tk if t != fav]
 
     def is_trigami(f):
         tk = tickets(f)
@@ -203,8 +221,9 @@ def suggest(P, style: str = DEFAULT_STYLE, odds=None, avoid_trigami: bool = True
         if mp > main_pts or sp > sub_pts or (mp, sp) == (main_pts, sub_pts):
             continue
         cand = _build(P, mp, sp)
-        if cand["main"] and not is_trigami(cand):
+        if cand["main"] and tickets(cand) and not is_trigami(cand):
             cand["trimmed_from"] = full_points
+            cand["skipped"] = fav
             return cand
     return out
 

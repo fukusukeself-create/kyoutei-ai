@@ -452,8 +452,13 @@ def test_market_blend_moves_probability_toward_odds():
     assert B.sum() == pytest.approx(1.0) and B[3, 4, 5] > P[3, 4, 5] * 5
     assert B[0, 0, 1] == 0 and B[2, 2, 2] == 0
     # オッズがモデルと同じ見立てなら、ほとんど変わらない
-    same = model.blend_with_market(P, _odds_from(P))
+    same = model.blend_with_market(P, _odds_from(P), weight=0.5)
     assert np.abs(same - P).max() < 0.01
+    # 既定は market_blend.json の指数（過去の確定オッズで決めた値）を使う
+    bl = model.load_market_blend()
+    assert bl["b"] > 0 and bl["a"] >= 0
+    custom = model.blend_with_market(P, odds, blend={"a": 0.0, "b": 1.0})
+    assert np.allclose(custom, model.market_probs(odds))
     # 1点でもオッズが欠けていたら混ぜない
     broken = dict(odds); del broken["1-2-3"]
     assert model.blend_with_market(P, broken) is None and model.market_probs({}) is None

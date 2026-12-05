@@ -268,7 +268,8 @@ def trend(results: list[dict], before_rno: int) -> dict | None:
     }
 
 
-def analyze(race: dict, style: str = formation.DEFAULT_STYLE, odds: dict | None = None, avoid_trigami: bool = True) -> dict:
+def analyze(race: dict, style: str = formation.DEFAULT_STYLE, odds: dict | None = None, avoid_trigami: bool = True,
+            skip_favorite: bool = False) -> dict:
     """データ予想（統計AI）を実行して、印・確率・買い目をまとめる。
 
     展示が出た後でオッズが120通りそろっていれば、オッズ（世間の評価）も確率に取り込む。
@@ -281,12 +282,13 @@ def analyze(race: dict, style: str = formation.DEFAULT_STYLE, odds: dict | None 
             pred["P_model"] = pred["P"]
             pred.update(model.summarize(blended))
             pred["market"] = True
-    sug = formation.suggest(pred["P"], style, odds, avoid_trigami)
+    sug = formation.suggest(pred["P"], style, odds, avoid_trigami, skip_favorite)
+    skip = [sug["skipped"]] if sug.get("skipped") else []
     cards = []
     if sug["main"]:
-        cards.append(formation.describe(sug["main"], pred["P"], odds, "本線"))
+        cards.append(formation.describe(sug["main"], pred["P"], odds, "本線", exclude=skip))
     if sug["sub"]:
-        cards.append(formation.describe(sug["sub"], pred["P"], odds, "抑え"))
+        cards.append(formation.describe(sug["sub"], pred["P"], odds, "抑え", exclude=skip + formation.expand(sug["main"])))
     return {
         "pred": pred,
         "marks": formation.marks(pred["win"], pred["top3"]),
@@ -294,6 +296,7 @@ def analyze(race: dict, style: str = formation.DEFAULT_STYLE, odds: dict | None 
         "others": formation.other_bets(pred["P"]),
         "style": style,
         "trimmed_from": sug.get("trimmed_from"),
+        "skipped": "-".join(str(x) for x in sug["skipped"]) if sug.get("skipped") else None,
     }
 
 
