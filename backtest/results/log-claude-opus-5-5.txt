@@ -1,0 +1,2 @@
+環境変数 ANTHROPIC_API_KEY がありません。
+exit code 1
