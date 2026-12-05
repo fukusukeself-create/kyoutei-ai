@@ -208,6 +208,16 @@ python scripts/backtest_ai.py --races 200 --model claude-fable-5-2       # Fable
 python scripts/backtest_ai.py --report                                   # 集計だけ出す（無料）
 ```
 
+GitHub の上で回すこともできます（手元や実行環境にキーを置かなくてよい）。
+
+1. GitHub のリポジトリの **Settings → Secrets and variables → Actions → New repository secret** で、
+   名前 `ANTHROPIC_API_KEY`、値にキーを入れて登録する。
+2. `backtest/run.txt` を「モデル名 レース数」の1行（例: `claude-opus-5-5 200`）に書き換えて、
+   ブランチ `claude/boat-racing-trifecta-form-3xs8kv` に push する。
+3. `.github/workflows/ai-backtest.yml` が動き、結果が `backtest/results/` にコミットされる
+   （`ai_backtest-<モデル>.jsonl` が1レース1行の記録、`log-<モデル>.txt` が集計）。
+   検証する200レースの資料は `backtest/races-20261126-20261204.json.gz` にまとめてあるので、過去データの取得は要りません。
+
 - 途中で止まっても、同じコマンドで続きから回ります（済んだレースには料金がかかりません）。
 - 200レースだと回収率は運で ±15ポイントほど振れます。「AI のほうが数ポイント良い」程度の差は、この回数では
   見分けられません。大きな差（20ポイント以上）があるかどうかを見る検証です。
