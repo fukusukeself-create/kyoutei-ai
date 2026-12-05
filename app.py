@@ -535,21 +535,24 @@ else:
     # ---------- AI（Claude Opus 5.5 / Fable 5.2 / Gemini）----------
     provider, api_key = ai.pick_provider(get_secret("ANTHROPIC_API_KEY"), get_secret("GEMINI_API_KEY"))
     model_ids = [None]
-    if provider == "claude":
+    if provider in ("claude", None):      # キーが未登録でも切り替えは見せる（押した時に登録の案内を出す）
         choices = list(ai.CLAUDE_MODELS) + ["both"]
         default_model = ai.CLAUDE_MODEL if ai.CLAUDE_MODEL in ai.CLAUDE_MODELS else "claude-opus-5-5"
         pick = st.radio("AIのモデル", choices, index=choices.index(default_model), horizontal=True, key="ai_model",
                         format_func=lambda m: "両方で比べる" if m == "both" else f"{ai.CLAUDE_MODELS[m][0]}（{ai.CLAUDE_MODELS[m][1]}）",
                         help="Fable 5.2 は Anthropic の最上位モデルです。考えが深いぶん料金は Opus 5.5 の2倍で、時間も長めです。"
-                             "どちらがよく当たるか・回収率が高いかは、まだ確かめられていません（scripts/backtest_ai.py で比べられます）。"
+                             "どちらがよく当たるか・回収率が高いかは、まだ確かめられていません。"
                              "「両方で比べる」は2回分の料金がかかります。")
         model_ids = list(ai.CLAUDE_MODELS) if pick == "both" else [pick]
+        if not provider:
+            st.caption("※ まだAIのAPIキーが登録されていません。Streamlit のアプリの Settings → Secrets に "
+                       "`ANTHROPIC_API_KEY = \"sk-ant-...\"` を1行登録すると、選んだモデルで予想できます。")
     # 両方のときは Fable 5.2 の予想を本線として表示し、Opus 5.5 の予想は比較欄に出す
     model_ids.sort(key=lambda m: m != "claude-fable-5-2")
     ai_keys = {m: (hd, jcd, rno, style, live, m) for m in model_ids}
     ai_all = {m: ss.ai_results[k] for m, k in ai_keys.items() if k in ss.ai_results}
     ai_result = ai_all.get(model_ids[0])
-    ai_name = " と ".join(ai.model_label(m) for m in model_ids) if provider == "claude" else ai.PROVIDER_LABELS.get(provider, "AI")
+    ai_name = " と ".join(ai.model_label(m) for m in model_ids) if provider in ("claude", None) else ai.PROVIDER_LABELS.get(provider, "AI")
     memo = st.text_area("AIに伝えたいメモ（任意）", key=f"memo_{hd}_{jcd}_{rno}", height=68,
                         placeholder="例: 3号艇は前検から伸びが良いらしい / 1号艇は足落ち など。気づいたことがあれば書くとAIが考慮します。")
     if live and not ai_result and any(k[:4] + (False,) + k[5:] in ss.ai_results for k in ai_keys.values()):
