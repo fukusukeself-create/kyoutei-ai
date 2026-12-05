@@ -362,10 +362,25 @@ def summarize(P) -> dict:
 # オッズ（世間の評価）を予想に取り込む
 # ---------------------------------------------------------------------------
 # 確定オッズつき1,380レース（モデルは学習外）の検証では、的中組合せの予測はオッズのほうがこのモデルより
-# 正確で、半々で掛け合わせるとバランスの買い目の的中率が 54.9% → 56.5% に上がった（オッズだけなら 57.8%）。
-# ただし締切前のオッズは確定オッズほど正確ではないので、オッズ一辺倒にはせず半々にしている。
-# 0 = モデルだけ、1 = オッズだけ。展示後（オッズが固まってくる時間帯）だけ使う。
+# 正確だった。そこで Benter (1994) の「二段目のモデル」と同じく、
+#     合成確率 ∝ (モデルの確率)^a × (オッズの確率)^b
+# の a, b を、学習外のレースの確定オッズと着順から最尤で決める（scripts/fit_market_blend.py）。
+# 決めた値は market_blend.json にあり、無ければ半々（a = b = 0.5）にする。展示後だけ使う。
 MARKET_WEIGHT = 0.5
+MARKET_BLEND_PATH = os.path.join(os.path.dirname(__file__), "market_blend.json")
+
+
+def load_market_blend(path=MARKET_BLEND_PATH) -> dict:
+    """モデルとオッズの混ぜ方 {"a": モデルの指数, "b": オッズの指数, "meta": 検証結果}。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        a, b = float(d["a"]), float(d["b"])
+        if a >= 0 and b > 0:
+            return {"a": a, "b": b, "meta": d.get("meta", {})}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return {"a": 1 - MARKET_WEIGHT, "b": MARKET_WEIGHT, "meta": {}}
 
 
 def market_probs(odds) -> np.ndarray | None:
@@ -379,10 +394,23 @@ def market_probs(odds) -> np.ndarray | None:
     return Q / Q.sum()
 
 
-def blend_with_market(P, odds, weight: float = MARKET_WEIGHT) -> np.ndarray | None:
-    """モデルの確率 P とオッズを混ぜた確率（幾何平均）。オッズがそろっていなければ None。"""
+def blend_with_market(P, odds, weight: float | None = None, blend: dict | None = None) -> np.ndarray | None:
+    """モデルの確率 P とオッズを混ぜた確率。オッズがそろっていなければ None。
+
+    weight を渡すと 指数を (1 - weight, weight) にする（0 = モデルだけ → None、1 = オッズだけ）。
+    渡さなければ market_blend.json の a, b を使う。
+    """
     Q = market_probs(odds)
-    if Q is None or weight <= 0:
+    if weight is not None:
+        if weight <= 0:
+            return None
+        a, b = 1 - weight, weight
+    else:
+        bl = blend or load_market_blend()
+        a, b = bl["a"], bl["b"]
+    if Q is None or b <= 0:
         return None
-    B = np.where(Q > 0, np.power(np.maximum(np.asarray(P, dtype=np.float64), 1e-9), 1 - weight) * np.power(np.maximum(Q, 1e-12), weight), 0.0)
+    logB = a * np.log(np.maximum(np.asarray(P, dtype=np.float64), 1e-9)) + b * np.log(np.maximum(Q, 1e-12))
+    logB = np.where(Q > 0, logB, -np.inf)
+    B = np.exp(logB - logB.max())
     return B / B.sum()
