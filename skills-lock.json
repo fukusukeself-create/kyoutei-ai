@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "imozuru": {
+      "commit": "d33a9d8b261293b6051ec74f135f6b726d58b1be",
+      "computedHash": "3c876f736258571a45946444c0a7281afb7f407e78e3d6946107d9ff19d05ffc",
+      "skillPath": "skills/imozuru/SKILL.md",
+      "source": "MaryCache/imozuru",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
