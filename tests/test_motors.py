@@ -145,3 +145,53 @@ def test_motor_book_catches_up_from_open_api(monkeypatch, tmp_path):
     calls.clear()
     book2 = service.motor_book(motors.hd_of(d0 + 5))
     assert book2["until"] == d0 + 3 and {hd for _, hd in calls} == {motors.hd_of(d0 + 4)}
+
+
+def _stats(rates, n=40):
+    """コースごとの (1着率, 2連対率, 3連対率) から course_stats を作る。"""
+    return {str(c): [n, round(n * w), round(n * t2), round(n * t3), 0.15 * n, n] for c, (w, t2, t3) in rates.items()}
+
+
+def test_course_profile_compares_with_racers_own_level():
+    base = {c: (model.BASE_WIN[c - 1], model.BASE_TOP2[c - 1], model.BASE_TOP3[c - 1]) for c in range(1, 7)}
+    # 全国平均どおりの選手: 得意も苦手も付かない
+    prof = model.course_profile(_stats(base))
+    assert all(p["mark"] == "" and abs(p["dev"]) < 0.05 for p in prof.values())
+    # どのコースでも平均より上の強い選手: 「全部得意」にはしない（選手自身の力と比べる）
+    strong = {c: (min(w + 0.15, 0.95), min(t2 + 0.2, 0.97), min(t3 + 0.15, 0.99)) for c, (w, t2, t3) in base.items()}
+    prof = model.course_profile(_stats(strong))
+    assert sum(p["mark"] == "得意" for p in prof.values()) <= 1
+    # 4コースだけ飛び抜けて良く、2コースだけ悪い選手
+    odd = dict(base)
+    odd[4] = (0.35, 0.60, 0.80)
+    odd[2] = (0.02, 0.10, 0.25)
+    prof = model.course_profile(_stats(odd))
+    assert prof[4]["mark"] == "得意" and prof[2]["mark"] == "苦手" and prof[1]["mark"] == ""
+    assert abs(prof[4]["top3"] - 0.80) < 0.02 and prof[4]["n"] == 40
+    # 出走が少ないコースには付けない。成績が無ければ空
+    few = _stats(odd)
+    few["4"] = [5, 3, 4, 5, 0.7, 5]
+    assert model.course_profile(few)[4]["mark"] == ""
+    assert model.course_profile({}) == {} and model.course_profile(None) == {}
+
+
+def test_course_check_and_ai_text():
+    base = {c: (model.BASE_WIN[c - 1], model.BASE_TOP2[c - 1], model.BASE_TOP3[c - 1]) for c in range(1, 7)}
+    odd = dict(base)
+    odd[4] = (0.35, 0.60, 0.80)
+    odd[2] = (0.02, 0.10, 0.25)
+    race = make_race()
+    for b in race["boats"]:
+        b["course_stats"] = _stats(odd if b["boat"] in (2, 4) else base)
+        b["habits"] = {}
+    courses = service.analyze(race)["pred"]["courses"]
+    cc = model.course_check(race, courses)
+    assert cc["good"] == [(4, 4)] and cc["weak"] == [(2, 2)]
+    assert "今日のコースが得意: 4号艇（4コース）" in cc["headline"] and "苦手: 2号艇（2コース）" in cc["headline"]
+    text = ai.build_race_text(race, service.analyze(race))
+    assert "コース別の3連対率（過去1年）: 1コース" in text
+    assert "得意: 4コース / 苦手: 2コース（今日の4コースは得意）" in text
+    assert "（今日の2コースは苦手）" in text
+    for b in race["boats"]:
+        b["course_stats"] = _stats(base)
+    assert model.course_check(race, courses)["headline"] == "今日のコースがはっきり得意・苦手な選手はいません"

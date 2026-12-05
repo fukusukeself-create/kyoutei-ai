@@ -278,6 +278,34 @@ def motor_table(race, pv, favorite):
             "新しいレースほど重く数えます（30日で半分）。評価は ◎とても良い ○良い －ふつう △やや弱い ×弱い。</div>")
 
 
+def course_table(race, courses):
+    """選手のコース別成績と、得意・苦手なコース。今日のコースのマスに色を付ける。"""
+    cc = model.course_check(race, courses)
+    rows = ""
+    for i, b in enumerate(race["boats"]):
+        prof = model.course_profile(b.get("course_stats"))
+        cells = ""
+        for c in range(1, 7):
+            p = prof.get(c)
+            style = " style='background:#fef9c3;border:2px solid #ca8a04;'" if c == courses[i] else ""
+            if not p:
+                cells += f"<td{style}>-</td>"
+                continue
+            mark = ""
+            if p["mark"]:
+                mark = (f"<br><b style='color:{'#b91c1c' if p['mark'] == '得意' else '#1d4ed8'};'>{esc(p['mark'])}</b>")
+            cells += (f"<td{style}><b>{p['top3'] * 100:.0f}%</b><br><small>1着{p['win'] * 100:.0f}%・{p['n']}走</small>{mark}</td>")
+        rows += (f"<tr><td>{chip(b['boat'])}</td><td class='l'><b>{esc(b['name'])}</b> <small>{esc(b.get('cls', ''))}</small><br>"
+                 f"<small>今日は{courses[i]}コース</small></td>{cells}</tr>")
+    until = (model.load_racer_stats().get("meta") or {}).get("until") or "?"
+    return (f"<div class='card'><b>{esc(cc['headline'])}</b></div>"
+            "<div class='tw'><table class='t'><tr><th>枠</th><th>選手</th>"
+            + "".join(f"<th>{c}コース</th>" for c in range(1, 7)) + "</tr>" + rows + "</table></div>"
+            f"<div class='note'>過去1年（{esc(until.replace('-', '/'))}まで）のコース別成績。大きい数字は3着以内に入った割合。黄色のマスが今日のコース。"
+            "「得意」「苦手」は、その選手自身の力から見込まれる成績と比べて、そのコースだけ目立って良い・悪い時に付けます"
+            "（10走以上あるコースのみ）。</div>")
+
+
 def preview_table(race, pv, original):
     ex = {b: v.get("ex_time") for b, v in pv["boats"].items() if v.get("ex_time")}
     rank = {b: i + 1 for i, (b, _) in enumerate(sorted(ex.items(), key=lambda kv: kv[1]))}
@@ -635,6 +663,9 @@ else:
     # ---------- モーター（毎レース必ず確認する） ----------
     show_html('<div class="sec">🔧 モーターの良し悪し（機力チェック）</div>')
     show_html(motor_table(race, pv, int(max(range(6), key=lambda i: pred["win"][i])) + 1))
+
+    show_html('<div class="sec">🧭 選手の得意コース（コース別成績）</div>')
+    show_html(course_table(race, pred["courses"]))
 
     with st.expander("もっと当てやすい券種で買うなら（2連単・2連複・3連複・単勝）"):
         show_html('<div class="note">3連単は1〜3着を順番どおり当てる一番むずかしい券種です。当たりやすさを優先するなら下の券種もあります。</div>')

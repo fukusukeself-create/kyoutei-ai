@@ -130,6 +130,24 @@ def course_profile(stats):
     return out
 
 
+def course_check(race, courses):
+    """今日のコースが「得意」「苦手」にあたる艇をまとめる。courses は艇番順の進入コース。"""
+    good, weak = [], []
+    for b, c in zip(sorted(race["boats"], key=lambda x: x["boat"]), courses):
+        mark = (course_profile(b.get("course_stats")).get(int(c)) or {}).get("mark")
+        if mark == "得意":
+            good.append((b["boat"], int(c)))
+        elif mark == "苦手":
+            weak.append((b["boat"], int(c)))
+    parts = []
+    if good:
+        parts.append("今日のコースが得意: " + " ".join(f"{n}号艇（{c}コース）" for n, c in good))
+    if weak:
+        parts.append("苦手: " + " ".join(f"{n}号艇（{c}コース）" for n, c in weak))
+    return {"good": good, "weak": weak,
+            "headline": "　".join(parts) if parts else "今日のコースがはっきり得意・苦手な選手はいません"}
+
+
 # ---- 選手の癖（habits）----
 # コース別の平均着順と、「そのコースから 差し / まくり / まくり差し で勝つ」割合、
 # 「1コースで出て 差し / まくり / まくり差し で負ける」割合の全国平均（2025-12〜2026-12 の約5.5万レース）。

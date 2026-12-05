@@ -87,6 +87,21 @@ def _course_stat_text(stats, course) -> str:
     return f"{n}走 1着率{w / n * 100:.0f}% 2連対率{t2 / n * 100:.0f}% 3連対率{t3 / n * 100:.0f}%{st}"
 
 
+def _course_profile_text(stats, course) -> str:
+    """全コースの3連対率と、得意・苦手なコース（選手自身の力と比べたもの）を一文にする。データが無ければ空。"""
+    prof = model.course_profile(stats)
+    if not prof:
+        return ""
+    rates = " ".join(f"{c}コース{p['top3'] * 100:.0f}%({p['n']}走)" for c, p in sorted(prof.items()))
+    good = [f"{c}コース" for c, p in sorted(prof.items()) if p["mark"] == "得意"]
+    weak = [f"{c}コース" for c, p in sorted(prof.items()) if p["mark"] == "苦手"]
+    today = (prof.get(course) or {}).get("mark")
+    tail = f" → 得意: {'・'.join(good) or 'なし'} / 苦手: {'・'.join(weak) or 'なし'}"
+    if today:
+        tail += f"（今日の{course}コースは{today}）"
+    return f"コース別の3連対率（過去1年）: {rates}{tail}"
+
+
 def _habit_text(habits, course) -> str:
     """選手の癖（このコースからの勝ち方 / 1コースでの負け方）を、全国平均と並べた一文にする。データが少なければ空。"""
     h = habits or {}
@@ -133,6 +148,9 @@ def build_race_text(race, analysis, original=None, stadium=None, trend=None, odd
         )
         L.append(f"   今節成績: {_series_text(b.get('series'))}")
         L.append(f"   {c}コースでの過去1年成績: {_course_stat_text(b.get('course_stats'), c)}")
+        profile = _course_profile_text(b.get("course_stats"), c)
+        if profile:
+            L.append(f"   {profile}")
         habit = _habit_text(b.get("habits"), c)
         if habit:
             L.append(f"   {habit}")
