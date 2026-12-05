@@ -3,7 +3,7 @@
   開催一覧 / 締切順 からレースを選ぶ
     → 公式サイトなどから出走表・直前情報・オッズ・当日結果を集める
     → データ予想モデル（過去約6万レースから学習）が3連単の確率を計算
-    → AI（Claude Opus 5.5。キーが無ければ Gemini）が展開を読んで最終的な買い目（フォーメーション）を決める
+    → AI（Claude Opus 5.5 か Fable 5.2 を選べる。キーが無ければ Gemini）が展開を読んで最終的な買い目（フォーメーション）を決める
 """
 import datetime
 import html
@@ -170,6 +170,28 @@ def formation_card(card, sub=False, show_prob=True):
   <details style="margin-top:6px;"><summary class="note">買い目を1点ずつ見る（{card['points']}点）</summary>
   <div style="margin-top:4px;">{tickets}</div></details>
 </div>"""
+
+
+def compare_html(ai_all: dict, P, odds, result=None) -> str:
+    """複数のAIモデルの買い目を並べて、重なりと(結果が出ていれば)的中を見せる。"""
+    sets, rows = {}, ""
+    for m, r in ai_all.items():
+        tickets = set(formation.expand(r["main"])) | (set(formation.expand(r["sub"])) if r.get("sub") else set())
+        sets[m] = tickets
+        prob = formation.coverage(P, list(tickets)) if P is not None else None
+        hit = ""
+        if result and result.get("top3"):
+            hit = "🎯" if tuple(result["top3"]) in tickets else "—"
+        rows += (f"<tr><td class='l'><b>{esc(ai.model_label(m))}</b></td><td class='l'>{esc(formation.to_text(r['main']))}"
+                 f"{'<br><small>抑え ' + esc(formation.to_text(r['sub'])) + '</small>' if r.get('sub') else ''}</td>"
+                 f"<td>{len(tickets)}点</td><td>{'' if prob is None else f'{prob * 100:.0f}%'}</td>"
+                 f"<td>{esc(r.get('verdict') or '')}</td>{f'<td>{hit}</td>' if hit else ''}</tr>")
+    both = set.intersection(*sets.values()) if sets else set()
+    head = "<tr><th>モデル</th><th>買い目</th><th>点数</th><th>当たる確率<br><small>データ予想</small></th><th>判断</th>" \
+           + ("<th>結果</th>" if result and result.get("top3") else "") + "</tr>"
+    return (f"<div class='card'><b>🆚 モデルごとの予想</b><div class='tw'><table class='t'>{head}{rows}</table></div>"
+            f"<div class='note'>両方が買う目は {len(both)}点。上の買い目は Fable 5.2 の予想です。"
+            "どちらのモデルが回収率で勝るかは、まだ確かめられていません。</div></div>")
 
 
 def prob_table(race, analysis, ai_result=None):
@@ -440,28 +462,46 @@ else:
         st.info("展示（直前情報）はまだ出ていません。いまは出走表だけの予想です。")
         wait_for_exhibition(jcd, rno, hd, dl)
 
-    # ---------- AI（Claude Opus 5.5 / Gemini）----------
-    ai_key = (hd, jcd, rno, style, live)
-    ai_result = ss.ai_results.get(ai_key)
+    # ---------- AI（Claude Opus 5.5 / Fable 5.2 / Gemini）----------
     provider, api_key = ai.pick_provider(get_secret("ANTHROPIC_API_KEY"), get_secret("GEMINI_API_KEY"))
-    ai_name = ai.PROVIDER_LABELS.get(provider, "AI")
+    model_ids = [None]
+    if provider == "claude":
+        choices = list(ai.CLAUDE_MODELS) + ["both"]
+        default_model = ai.CLAUDE_MODEL if ai.CLAUDE_MODEL in ai.CLAUDE_MODELS else "claude-opus-5-5"
+        pick = st.radio("AIのモデル", choices, index=choices.index(default_model), horizontal=True, key="ai_model",
+                        format_func=lambda m: "両方で比べる" if m == "both" else f"{ai.CLAUDE_MODELS[m][0]}（{ai.CLAUDE_MODELS[m][1]}）",
+                        help="Fable 5.2 は Anthropic の最上位モデルです。考えが深いぶん料金は Opus 5.5 の2倍で、時間も長めです。"
+                             "どちらがよく当たるか・回収率が高いかは、まだ確かめられていません（scripts/backtest_ai.py で比べられます）。"
+                             "「両方で比べる」は2回分の料金がかかります。")
+        model_ids = list(ai.CLAUDE_MODELS) if pick == "both" else [pick]
+    # 両方のときは Fable 5.2 の予想を本線として表示し、Opus 5.5 の予想は比較欄に出す
+    model_ids.sort(key=lambda m: m != "claude-fable-5-2")
+    ai_keys = {m: (hd, jcd, rno, style, live, m) for m in model_ids}
+    ai_all = {m: ss.ai_results[k] for m, k in ai_keys.items() if k in ss.ai_results}
+    ai_result = ai_all.get(model_ids[0])
+    ai_name = " と ".join(ai.model_label(m) for m in model_ids) if provider == "claude" else ai.PROVIDER_LABELS.get(provider, "AI")
     memo = st.text_area("AIに伝えたいメモ（任意）", key=f"memo_{hd}_{jcd}_{rno}", height=68,
                         placeholder="例: 3号艇は前検から伸びが良いらしい / 1号艇は足落ち など。気づいたことがあれば書くとAIが考慮します。")
-    if live and not ai_result and ss.ai_results.get((hd, jcd, rno, style, False)):
+    if live and not ai_result and any(k[:4] + (False,) + k[5:] in ss.ai_results for k in ai_keys.values()):
         st.warning("展示が出ました。もう一度AIボタンを押すと、展示を反映した買い目に更新されます。")
     if st.button("🤖 AIに展開を読んでもらい、最終の買い目を出す", type="primary", use_container_width=True):
         if not provider:
-            st.error("AIのAPIキーが設定されていません。Streamlit の Secrets に ANTHROPIC_API_KEY（Claude Opus 5.5 用）を登録してください。"
+            st.error("AIのAPIキーが設定されていません。Streamlit の Secrets に ANTHROPIC_API_KEY（Claude Opus 5.5 / Fable 5.2 用）を登録してください。"
                      "下のデータ予想はAPIキーなしで使えます。")
         else:
-            with st.spinner(f"🤖 {ai_name} が進入・スタート・機力・風から展開を予想中...（30秒〜1分半ほど）"):
-                try:
-                    ai_result = ai.predict_with_ai(provider, api_key, race, analysis, style, original, stadium, trend, odds, memo)
-                    ss.ai_results[ai_key] = ai_result
-                except ai.AIError as e:
-                    st.error(f"{e}　下のデータ予想は使えます。")
-                except Exception as e:
-                    st.error(f"AI予想でエラーが出ました: {e}　下のデータ予想は使えます。")
+            for m in model_ids:
+                label = ai.model_label(m) if m else ai_name
+                with st.spinner(f"🤖 {label} が進入・スタート・機力・風から展開を予想中...（30秒〜数分ほど）"):
+                    try:
+                        res = ai.predict_with_ai(provider, api_key, race, analysis, style, original, stadium, trend, odds, memo,
+                                                 model_name=m)
+                        ss.ai_results[ai_keys[m]] = res
+                        ai_all[m] = res
+                    except ai.AIError as e:
+                        st.error(f"{label}: {e}　下のデータ予想は使えます。")
+                    except Exception as e:
+                        st.error(f"{label} の予想でエラーが出ました: {e}　下のデータ予想は使えます。")
+            ai_result = ai_all.get(model_ids[0]) or next(iter(ai_all.values()), None)
 
     # ---------- 買い目 ----------
     if ai_result:
@@ -470,7 +510,7 @@ else:
             sub_card = formation.describe(ai_result["sub"], pred["P"], odds, "抑え", exclude=formation.expand(ai_result["main"]))
             if sub_card["points"]:
                 cards.append(sub_card)
-        source_label = f"🤖 AI（{ai.PROVIDER_LABELS.get(ai_result.get('provider'), 'AI')}）の最終予想"
+        source_label = f"🤖 AI（{ai_result.get('label') or ai.PROVIDER_LABELS.get(ai_result.get('provider'), 'AI')}）の最終予想"
     else:
         cards = analysis["cards"]
         source_label = "📊 データ予想（統計AI＋オッズ）" if pred.get("market") else "📊 データ予想（統計AI）"
@@ -501,6 +541,8 @@ else:
     total_prob = formation.coverage(pred["P"], [tuple(map(int, t["ticket"].split("-"))) for c in cards for t in c["tickets"]])
     for i, c in enumerate(cards):
         show_html(formation_card(c, sub=(i > 0)))
+    if len(ai_all) > 1:
+        show_html(compare_html(ai_all, pred["P"], odds, result))
     pay = formation.payout_summary(cards)
     pay_html = ""
     if not ai_result and analysis.get("trimmed_from"):
@@ -546,7 +588,7 @@ else:
     show_html('<div class="sec">📊 各艇の評価</div>')
     show_html(prob_table(race, analysis, ai_result))
     show_html('<div class="note">◎本命 ○対抗 ▲単穴 △連下。確率はデータ予想モデルの計算値'
-              + ('に、いまのオッズ（みんなの評価）を半分取り込んだものです。' if pred.get("market") else 'です。') + '</div>')
+              + ('に、いまのオッズ（みんなの評価）を、過去レースで一番当たった割合（オッズ寄り）で取り込んだものです。' if pred.get("market") else 'です。') + '</div>')
 
     with st.expander("もっと当てやすい券種で買うなら（2連単・2連複・3連複・単勝）"):
         show_html('<div class="note">3連単は1〜3着を順番どおり当てる一番むずかしい券種です。当たりやすさを優先するなら下の券種もあります。</div>')
@@ -593,6 +635,11 @@ else:
         if usage:
             cost = f"（約{usage['cost_usd']:.2f}ドル）" if usage.get("cost_usd") is not None else ""
             st.caption(f"今回のAI利用量: 入力 {usage['input_tokens']:,} ／ 出力 {usage['output_tokens']:,} トークン{cost}　モデル: {usage['model']}")
+        for m, r in ai_all.items():
+            u = r.get("usage")
+            if r is not ai_result and u:
+                cost = f"（約{u['cost_usd']:.2f}ドル）" if u.get("cost_usd") is not None else ""
+                st.caption(f"比較用 {ai.model_label(m)}: 入力 {u['input_tokens']:,} ／ 出力 {u['output_tokens']:,} トークン{cost}")
 
     show_html(f"""<div class="note" style="margin-top:10px;">
 データ元: {esc(race.get('source', ''))}{' / ' + esc(pv.get('source', '')) if pv else ''}{' / BOATCAST' if original else ''}<br>

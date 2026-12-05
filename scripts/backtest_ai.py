@@ -6,10 +6,14 @@
   - AI（Claude）の最終の買い目
 を1点100円で買ったとして、的中率・回収率・損益を比べる。AIの「見送り」判定どおりに買わなかった場合も出す。
 
-使い方（リポジトリ直下。環境変数 ANTHROPIC_API_KEY が必要。料金がかかる: 1レース約0.1ドル）:
-    python scripts/backtest_ai.py --start 2026-11-26 --end 2026-12-04 --races 200
+使い方（リポジトリ直下。環境変数 ANTHROPIC_API_KEY が必要。料金がかかる:
+Opus 5.5 は1レース約0.1ドル、Fable 5.2 は約0.2ドル）:
+    python scripts/backtest_ai.py --races 200                          # Opus 5.5（既定）
+    python scripts/backtest_ai.py --races 200 --model claude-fable-5-2  # Fable 5.2
+    python scripts/backtest_ai.py --report                             # 両モデルの集計と、同じレースでの比べ合い
 
-  - 結果は .cache/ai_backtest.jsonl に1レース1行で追記される。途中で止めても、もう一度同じコマンドで続きから回る。
+  - 結果はモデルごとに .cache/ai_backtest-<モデル>.jsonl に1レース1行で追記される。
+    途中で止めても、もう一度同じコマンドで続きから回る。レースの選び方は固定なので、両モデルが同じレースを予想する。
   - --report だけ付けると、API を呼ばずに集計だけ出す。
   - オッズは確定オッズを渡すので、締切前のオッズで判断する実際の利用より、両方とも少し有利な条件になる。
 """
@@ -29,7 +33,18 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from kyotei import ai, formation, model, openapi, service  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
-OUT = os.path.join(ROOT, ".cache", "ai_backtest.jsonl")
+OUT_DIR = os.path.join(ROOT, ".cache")
+
+
+def out_path(model_id: str) -> str:
+    return os.path.join(OUT_DIR, f"ai_backtest-{model_id}.jsonl")
+
+
+def load_rows(path):
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        return [r for r in (json.loads(line) for line in f if line.strip()) if r.get("ai")]
 
 
 def load_races(history, odds_cache, start, end):
@@ -114,20 +129,36 @@ def summarize(rows, key, label, only=None):
           f"回収率 {rt / st:6.1%} 90%区間[{lo:.2f},{hi:.2f}] 損益 {rt - st:+,.0f}円")
 
 
-def report(path=OUT):
-    with open(path, encoding="utf-8") as f:
-        rows = [json.loads(line) for line in f if line.strip()]
-    rows = [r for r in rows if r.get("ai")]
-    print(f"AIの予想が取れたレース: {len(rows)}")
+def report_one(rows, name):
+    print(f"\n=== {name}: AIの予想が取れたレース {len(rows)} ===")
     cost = sum((r.get("usage") or {}).get("cost_usd", 0) for r in rows)
     print(f"API料金の合計（目安）: {cost:.2f} ドル")
     summarize(rows, "data", "データ予想（いまの既定）")
-    summarize(rows, "ai", "AI（Claude）の買い目")
+    summarize(rows, "ai", f"AI（{name}）の買い目")
     summarize(rows, "ai", "AI の買い目（見送り以外）", only=lambda r: r.get("verdict") != "見送り")
     summarize(rows, "ai", "AI の買い目（勝負だけ）", only=lambda r: r.get("verdict") == "勝負")
     summarize(rows, "data", "データ予想（AIが見送り以外）", only=lambda r: r.get("verdict") != "見送り")
     same = sum(set(r["ai"]) == set(r["data"]) for r in rows)
     print(f"AI とデータ予想の買い目が全く同じだったレース: {same}/{len(rows)}")
+
+
+def report():
+    found = {m: load_rows(out_path(m)) for m in ai.CLAUDE_MODELS}
+    found = {m: rows for m, rows in found.items() if rows}
+    if not found:
+        print("まだ結果がありません。")
+        return
+    for m, rows in found.items():
+        report_one(rows, ai.model_label(m))
+    if len(found) >= 2:
+        ids = set.intersection(*({r["id"] for r in rows} for rows in found.values()))
+        print(f"\n=== 同じ {len(ids)} レースでの比べ合い ===")
+        if not ids:
+            return
+        first = next(iter(found.values()))
+        summarize([r for r in first if r["id"] in ids], "data", "データ予想（いまの既定）")
+        for m, rows in found.items():
+            summarize([r for r in rows if r["id"] in ids], "ai", f"AI（{ai.model_label(m)}）")
 
 
 def main():
@@ -138,6 +169,8 @@ def main():
     ap.add_argument("--style", default=formation.DEFAULT_STYLE)
     ap.add_argument("--history", default=os.path.join(ROOT, ".cache", "history"))
     ap.add_argument("--odds", default=os.path.join(ROOT, ".cache", "odds"))
+    ap.add_argument("--model", default="claude-opus-5-5", choices=list(ai.CLAUDE_MODELS),
+                    help="予想させる Claude のモデル（claude-opus-5-5 / claude-fable-5-2）")
     ap.add_argument("--report", action="store_true", help="APIを呼ばずに集計だけ出す")
     args = ap.parse_args()
     if args.report:
@@ -152,25 +185,27 @@ def main():
     races = load_races(args.history, args.odds, args.start, args.end)
     random.Random(20261205).shuffle(races)
     races = races[:args.races]
+    out = out_path(args.model)
     done = set()
-    if os.path.exists(OUT):
-        with open(OUT, encoding="utf-8") as f:
+    if os.path.exists(out):
+        with open(out, encoding="utf-8") as f:
             done = {json.loads(line)["id"] for line in f if line.strip()}
-    print(f"対象 {len(races)} レース（済み {len(done & {r['id'] for r in races})}）")
+    print(f"モデル {ai.model_label(args.model)} / 対象 {len(races)} レース（済み {len(done & {r['id'] for r in races})}）")
     for i, r in enumerate(races, 1):
         if r["id"] in done:
             continue
         analysis = service.analyze(r["race"], args.style, r["odds"], True)
         row = {"id": r["id"], "top3": r["top3"], "odds": r["odds"], "data": tickets_of(analysis["cards"])}
         try:
-            res = ai.predict_with_ai("claude", key, r["race"], analysis, args.style, odds=r["odds"])
+            res = ai.predict_with_ai("claude", key, r["race"], analysis, args.style, odds=r["odds"],
+                                    model_name=args.model)
             row.update(ai=ai_tickets(res), verdict=res.get("verdict"), usage=res.get("usage"))
         except ai.AIError as e:
             row.update(ai=None, error=str(e))
             print(f"  {r['id']}: {e}")
             if "APIキー" in str(e) or "残高" in str(e):
                 break
-        with open(OUT, "a", encoding="utf-8") as f:
+        with open(out, "a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
         if i % 10 == 0:
             print(f"{i}/{len(races)}", flush=True)

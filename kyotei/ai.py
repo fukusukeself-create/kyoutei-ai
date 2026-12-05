@@ -3,7 +3,7 @@
 集めたデータ一式と、データ予想モデルの確率を文章にまとめてAIに渡し、
 決まった形のJSON（展開・各艇の評価・本線/抑えのフォーメーション）で返してもらう。
 
-既定は Claude Opus 5.5（ANTHROPIC_API_KEY があればこちら）。
+既定は Claude Opus 5.5（ANTHROPIC_API_KEY があればこちら）。画面で Claude Fable 5.2 にも切り替えられる。
 Anthropic のキーが無く GEMINI_API_KEY だけある時は Gemini を使う。
 """
 from __future__ import annotations
@@ -16,17 +16,30 @@ import time
 from . import formation, model
 from .sources import VENUES
 
+# 選べる Claude のモデル（表示名, 一言）。既定は Opus 5.5。
+# Fable 5.2 は Anthropic の最上位モデル。考えが深いぶん料金は Opus 5.5 の2倍で、時間も長めにかかる。
+CLAUDE_MODELS = {
+    "claude-opus-5-5": ("Claude Opus 5.5", "標準。1レース約0.1ドル・30秒〜1分半"),
+    "claude-fable-5-2": ("Claude Fable 5.2", "最上位。1レース約0.2ドル（Opusの2倍）・時間も長め"),
+}
 CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-5-5")
 # 考える深さ。low / medium / high / xhigh / max。深いほど時間と料金がかかる。
 CLAUDE_EFFORT = os.environ.get("CLAUDE_EFFORT", "high")
 # 料金の目安を出すための単価（100万トークンあたりのドル: 入力, 出力）。
-CLAUDE_PRICES = {"claude-opus-5-5": (4.0, 20.0)}
+CLAUDE_PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-fable-5-2": (8.0, 40.0)}
 
 # gemini-3.7-flash は無料枠が 20リクエスト/日 と狭いため既定にしない。
 # 従量課金を有効にした場合は環境変数 GEMINI_MODEL で切り替えられる。
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.6-flash")
 
-PROVIDER_LABELS = {"claude": "Claude Opus 5.5", "gemini": "Gemini"}
+PROVIDER_LABELS = {"claude": "Claude", "gemini": "Gemini"}
+
+
+def model_label(model_id: str | None) -> str:
+    """モデルIDを画面に出す名前にする（知らないIDはそのまま）。"""
+    if not model_id:
+        return "AI"
+    return CLAUDE_MODELS.get(model_id, (model_id,))[0]
 
 
 class AIError(Exception):
@@ -149,7 +162,7 @@ def build_race_text(race, analysis, original=None, stadium=None, trend=None, odd
         L.append(" ".join(f"{k}:{v:.1f}倍" for k, v in top))
 
     L.append(f"\n■データ予想モデル（過去約6万レースから学習。{'展示込み' if pred['mode'] == 'live' else '出走表のみ'}"
-             + ("。確率にはいまのオッズ＝世間の評価を半分取り込み済み" if pred.get("market") else "") + "）")
+             + ("。確率にはいまのオッズ＝世間の評価を、過去の確定オッズで決めた割合（オッズ寄り）で取り込み済み" if pred.get("market") else "") + "）")
     for i, b in enumerate(race["boats"]):
         L.append(f"{b['boat']}号艇: 1着{pred['win'][i] * 100:.1f}% 2連対{pred['top2'][i] * 100:.1f}% 3連対{pred['top3'][i] * 100:.1f}%")
     def with_odds(a, b, c):
@@ -231,7 +244,9 @@ OUTPUT_SCHEMA = {
 RESEARCH_FACTS = """- 確率の高い買い目ほど回収率が高く、人気薄ほど低い（データ予想の確率が1%未満の買い目は回収率約58%、12%以上は約85%）。
 - 点数を増やすほど回収率は下がる（確率上位1点だけ買うと約82%、12点買うと約76%）。
 - 買い方をどう工夫しても、長期の回収率が100%を超える方法は見つかっていない。だから「可能性の低い買い目を足さない」
-  「当たった時に購入額を割らない」「自信のないレースは見送る」ことが収支を守る。"""
+  「当たった時に購入額を割らない」「自信のないレースは見送る」ことが収支を守る。
+- 的中する組合せの予測は、オッズ（世間の評価）のほうがデータ予想モデルより正確。データ予想の確率はすでにオッズ寄りに
+  混ぜてあるので、オッズと大きく食い違う根拠の薄い読みで、確率の低い買い目を足さない。"""
 
 
 def build_instructions(style: str) -> str:
@@ -369,9 +384,9 @@ def call_claude(api_key: str, system: str, user: str, model_name: str | None = N
     if response.stop_reason == "max_tokens":
         raise AIError("AIの回答が長くなりすぎて途中で切れました。もう一度押してください。")
     text = next((b.text for b in response.content if b.type == "text"), "")
-    usage = {"model": response.model, "input_tokens": response.usage.input_tokens,
+    usage = {"model": response.model, "requested_model": model_id, "input_tokens": response.usage.input_tokens,
              "output_tokens": response.usage.output_tokens}
-    price = CLAUDE_PRICES.get(response.model)
+    price = CLAUDE_PRICES.get(response.model) or CLAUDE_PRICES.get(model_id)
     if price:
         usage["cost_usd"] = (usage["input_tokens"] * price[0] + usage["output_tokens"] * price[1]) / 1_000_000
     return text, usage
@@ -407,15 +422,16 @@ def call_gemini(api_key: str, prompt: str, model_name: str | None = None) -> str
 
 
 def predict_with_ai(provider: str, api_key: str, race, analysis, style: str, original=None, stadium=None,
-                    trend=None, odds=None, memo: str = "") -> dict:
-    """AIに展開と最終の買い目を出してもらう。provider は "claude" か "gemini"。"""
+                    trend=None, odds=None, memo: str = "", model_name: str | None = None) -> dict:
+    """AIに展開と最終の買い目を出してもらう。provider は "claude" か "gemini"。
+    model_name は Claude のモデルID（claude-opus-5-5 / claude-fable-5-2）。省略時は CLAUDE_MODEL。"""
     race_text = build_race_text(race, analysis, original, stadium, trend, odds)
     last = None
     for _ in range(2):  # 返ってきた買い目が成立していない時は1回だけやり直す
         usage = None
         try:
             if provider == "claude":
-                text, usage = call_claude(api_key, build_instructions(style), build_user_message(race_text, memo))
+                text, usage = call_claude(api_key, build_instructions(style), build_user_message(race_text, memo), model_name)
             else:
                 text = call_gemini(api_key, build_prompt(race_text, style, memo))
             result = parse_response(text)
@@ -425,5 +441,11 @@ def predict_with_ai(provider: str, api_key: str, race, analysis, style: str, ori
         result["race_text"] = race_text
         result["provider"] = provider
         result["usage"] = usage
+        if provider == "claude":
+            result["model"] = (usage or {}).get("model") or model_name or CLAUDE_MODEL
+            result["label"] = model_label(result["model"])
+        else:
+            result["model"] = GEMINI_MODEL
+            result["label"] = "Gemini"
         return result
     raise AIError(f"AIの返答を買い目に変換できませんでした: {last}")

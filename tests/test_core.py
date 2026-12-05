@@ -510,3 +510,10 @@ def test_suggest_keeps_points_when_no_trigami_or_no_odds():
     assert formation.suggest(P, "バランス", None)["trimmed_from"] is None
     partial = dict(list(rich.items())[:50])
     assert formation.suggest(P, "バランス", partial)["trimmed_from"] is None           # オッズが欠けていたら絞らない
+
+
+def test_claude_models_fable():
+    assert "claude-fable-5-2" in ai.CLAUDE_MODELS and "claude-opus-5-5" in ai.CLAUDE_MODELS
+    assert ai.model_label("claude-fable-5-2") == "Claude Fable 5.2"
+    assert ai.model_label("unknown-x") == "unknown-x"
+    assert set(ai.CLAUDE_PRICES) >= set(ai.CLAUDE_MODELS)
